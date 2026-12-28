@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">RoadSide Fix</string>
+    <string name="tagline">24/7 Mobile Vehicle Repair &amp; Dispatch</string>
+    <string name="default_api_base_url">http://10.0.2.2:8000/</string>
+    <string name="cd_app_logo">RoadSide Fix logo</string>
+    <string name="cd_hero_roadside">Roadside assistance service van at twilight</string>
+    <string name="cd_auth_banner">Vehicle on highway with GPS radar beacon</string>
+    <string name="cd_empty_garage">Empty garage bay waiting for a vehicle</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_settings">Server and app settings</string>
+    <string name="cd_sign_out">Sign out</string>
+    <string name="cd_refresh">Refresh data</string>
+    <string name="cd_use_gps">Use current GPS location</string>
+    <string name="cd_add_vehicle">Add vehicle</string>
+    <string name="cd_edit_vehicle">Edit vehicle</string>
+    <string name="cd_delete_vehicle">Delete vehicle</string>
+    <string name="cd_add_service">Add service offering</string>
+    <string name="cd_edit_service">Edit service offering</string>
+    <string name="cd_delete_service">Delete service offering</string>
+    <string name="cd_mark_read">Mark notification as read</string>
+    <string name="cd_mark_all_read">Mark all notifications as read</string>
+    <string name="cd_delete_review">Delete review</string>
+    <string name="cd_toggle_password">Toggle password visibility</string>
+    <string name="cd_toggle_theme">Toggle dark theme</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "RoadSide Fix",
+  "description": "Mobile vehicle roadside repair dispatch app with customer, service provider, and admin workflows powered by the RoadSide Fix API.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
