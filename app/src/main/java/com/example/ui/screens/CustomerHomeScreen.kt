@@ -200,14 +200,19 @@ fun CustomerShellScreen(
     if (showDetailRequestId != null && uiState.selectedRequest != null) {
         CustomerRequestDetailScreen(
             request = uiState.selectedRequest,
+            user = user,
             uiState = uiState,
             onBack = { showDetailRequestId = null },
             onRefresh = { viewModel.refreshRequestDetail(uiState.selectedRequest.id) },
             onRefreshGps = { viewModel.fetchProviderTrackingLocation(uiState.selectedRequest.id) },
             onCancel = { reason -> viewModel.cancelRequest(uiState.selectedRequest.id, reason) },
-            onCreatePaymentOrder = { viewModel.createPaymentOrder(uiState.selectedRequest.id) },
+            onCreatePaymentOrder = { onOrderReady ->
+                viewModel.createPaymentOrder(uiState.selectedRequest.id, onOrderReady)
+            },
             onVerifyPayment = { orderId, payId, sig -> viewModel.verifyPayment(orderId, payId, sig) },
             onCheckPaymentStatus = { payId -> viewModel.checkPaymentStatus(payId) },
+            onPaymentError = viewModel::reportPaymentError,
+            onPaymentInfo = viewModel::reportPaymentInfo,
             onSubmitReview = { rating, comment ->
                 viewModel.submitReview(uiState.selectedRequest.id, rating, comment)
             },

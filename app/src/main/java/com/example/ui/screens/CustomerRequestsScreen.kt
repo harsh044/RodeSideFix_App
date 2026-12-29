@@ -59,8 +59,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.model.PaymentOrderResponse
 import com.example.data.model.ServiceRequestResponse
 import com.example.data.model.ServiceRequestStatus
+import com.example.data.model.UserResponse
 import com.example.ui.components.DestructiveOutlinedButton
 import com.example.ui.components.DetailInfoRow
 import com.example.ui.components.EmptyStatePanel
@@ -71,8 +73,14 @@ import com.example.ui.components.LiveDispatchRadarCanvas
 import com.example.ui.components.RequestTimelineStepper
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
+import com.example.ui.theme.AmberPending
+import com.example.ui.theme.EmeraldGo
 import com.example.ui.viewmodel.CustomerUiState
 import com.example.util.LocationHelper
+import com.example.util.PaymentSplitCalculator
+import com.example.util.RazorpayCheckoutManager
+import com.example.util.RazorpayResult
+import com.example.util.findActivity
 
 @Composable
 fun CustomerRequestsTab(
@@ -173,14 +181,17 @@ fun CustomerRequestsTab(
 @Composable
 fun CustomerRequestDetailScreen(
     request: ServiceRequestResponse,
+    user: UserResponse,
     uiState: CustomerUiState,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onRefreshGps: () -> Unit,
     onCancel: (String) -> Unit,
-    onCreatePaymentOrder: () -> Unit,
+    onCreatePaymentOrder: (((PaymentOrderResponse) -> Unit)?) -> Unit,
     onVerifyPayment: (orderId: String, paymentId: String, signature: String) -> Unit,
     onCheckPaymentStatus: (paymentId: String) -> Unit,
+    onPaymentError: (String) -> Unit,
+    onPaymentInfo: (String) -> Unit,
     onSubmitReview: (rating: Int, comment: String) -> Unit,
     onDismissMessages: () -> Unit
 ) {
@@ -291,8 +302,47 @@ fun CustomerRequestDetailScreen(
                 Text("Refresh Live Provider GPS")
             }
 
-            // Payment Section (Razorpay endpoints)
+            // Payment Section (Razorpay Checkout + 5% Admin / 95% Garage Split)
             if (status == ServiceRequestStatus.COMPLETED || uiState.activePaymentOrder != null || uiState.verifiedPayment != null) {
+                val activeOrder = uiState.activePaymentOrder
+                val verifiedPay = uiState.verifiedPayment
+                val isPaid = PaymentSplitCalculator.isPaidStatus(verifiedPay?.status)
+                val split = remember(verifiedPay, activeOrder, request.finalPrice) {
+                    when {
+                        verifiedPay != null -> PaymentSplitCalculator.fromPayment(verifiedPay)
+                        activeOrder != null -> PaymentSplitCalculator.fromOrder(activeOrder)
+                        else -> PaymentSplitCalculator.calculateSplit(request.finalPrice ?: 0.0)
+                    }
+                }
+
+                fun launchRazorpay(order: PaymentOrderResponse) {
+                    val activity = context.findActivity()
+                    if (activity == null) {
+                        onPaymentError("Unable to find active screen for Razorpay Checkout.")
+                        return
+                    }
+                    val orderSplit = PaymentSplitCalculator.fromOrder(order)
+                    RazorpayCheckoutManager.launchCheckout(
+                        activity = activity,
+                        order = order,
+                        user = user,
+                        request = request,
+                        split = orderSplit
+                    ) { result ->
+                        when (result) {
+                            is RazorpayResult.Success -> {
+                                onVerifyPayment(result.orderId, result.paymentId, result.signature)
+                            }
+                            is RazorpayResult.Cancelled -> {
+                                onPaymentInfo(result.message)
+                            }
+                            is RazorpayResult.Error -> {
+                                onPaymentError(result.message)
+                            }
+                        }
+                    }
+                }
+
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(18.dp),
@@ -312,52 +362,136 @@ fun CustomerRequestDetailScreen(
                                 Icon(Icons.Outlined.Payments, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Text("Payment (Razorpay)", style = MaterialTheme.typography.titleMedium)
                             }
-                            uiState.verifiedPayment?.let {
-                                GenericStatusPill(it.status, isPositive = it.status.equals("paid", true) || it.status.equals("success", true), isWarning = true)
+                            val statusLabel = verifiedPay?.status ?: activeOrder?.status
+                            if (!statusLabel.isNullOrBlank()) {
+                                GenericStatusPill(
+                                    statusLabel,
+                                    isPositive = PaymentSplitCalculator.isPaidStatus(statusLabel),
+                                    isWarning = PaymentSplitCalculator.isPendingStatus(statusLabel)
+                                )
                             }
                         }
 
-                        uiState.activePaymentOrder?.let { order ->
-                            DetailInfoRow("Order ID", order.razorpayOrderId, mono = true)
-                            DetailInfoRow("Amount", "${order.currency} ${order.amount}", mono = true)
-                            DetailInfoRow("Status", order.status)
+                        // Breakdown showing 5% Admin cut and 95% Garage Owner payout
+                        if (split.grossAmount.signum() > 0) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        "Payment Breakdown",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    DetailInfoRow(
+                                        "Service Total",
+                                        PaymentSplitCalculator.formatAmount(split.grossAmount, split.currency),
+                                        mono = true
+                                    )
+                                    DetailInfoRow(
+                                        "Platform Fee (${PaymentSplitCalculator.formatPercent(split.commissionPercent)})",
+                                        PaymentSplitCalculator.formatAmount(split.adminCommission, split.currency),
+                                        mono = true
+                                    )
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            "Garage Owner Payout (${PaymentSplitCalculator.formatPercent(split.providerPercent)})",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = EmeraldGo
+                                        )
+                                        Text(
+                                            PaymentSplitCalculator.formatAmount(split.providerPayout, split.currency),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = EmeraldGo
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        uiState.verifiedPayment?.let { pay ->
+
+                        activeOrder?.let { order ->
+                            DetailInfoRow("Order ID", order.razorpayOrderId, mono = true)
+                            DetailInfoRow("Amount", PaymentSplitCalculator.formatAmount(PaymentSplitCalculator.parseAmount(order.amount), order.currency), mono = true)
+                            DetailInfoRow("Order Status", order.status)
+                        }
+                        verifiedPay?.let { pay ->
                             DetailInfoRow("Payment ID", pay.razorpayPaymentId ?: pay.id, mono = true)
                             DetailInfoRow("Paid At", LocationHelper.formatTimestamp(pay.paidAt), mono = true)
                         }
 
-                        Button(
-                            onClick = onCreatePaymentOrder,
-                            enabled = !uiState.isActionLoading,
-                            modifier = Modifier.fillMaxWidth().testTag("create_payment_order_button")
-                        ) {
-                            Text("Create Razorpay Order")
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = { showVerifyDialog = true },
-                                modifier = Modifier.weight(1f)
+                        if (!isPaid) {
+                            Button(
+                                onClick = {
+                                    val existing = activeOrder
+                                    if (existing != null && !PaymentSplitCalculator.isPaidStatus(existing.status)) {
+                                        launchRazorpay(existing)
+                                    } else {
+                                        onCreatePaymentOrder { newOrder -> launchRazorpay(newOrder) }
+                                    }
+                                },
+                                enabled = !uiState.isActionLoading,
+                                modifier = Modifier.fillMaxWidth().testTag("pay_with_razorpay_button")
                             ) {
-                                Text("Verify", maxLines = 1, softWrap = false)
+                                Icon(Icons.Outlined.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                val payLabel = if (split.grossAmount.signum() > 0) {
+                                    "Pay ${PaymentSplitCalculator.formatAmount(split.grossAmount, split.currency)} with Razorpay"
+                                } else {
+                                    "Pay with Razorpay"
+                                }
+                                Text(payLabel, maxLines = 1, softWrap = false)
                             }
-                            val testUrl = uiState.lastPaymentTestUrl
-                            if (!testUrl.isNullOrBlank()) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
-                                    onClick = {
-                                        runCatching {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(testUrl)))
-                                        }
-                                    },
+                                    onClick = { onCreatePaymentOrder(null) },
+                                    enabled = !uiState.isActionLoading,
+                                    modifier = Modifier.weight(1f).testTag("create_payment_order_button")
+                                ) {
+                                    Text(if (activeOrder == null) "Create Order" else "New Order", maxLines = 1, softWrap = false)
+                                }
+                                OutlinedButton(
+                                    onClick = { showVerifyDialog = true },
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Checkout", maxLines = 1, softWrap = false)
+                                    Text("Verify", maxLines = 1, softWrap = false)
+                                }
+                                val testUrl = uiState.lastPaymentTestUrl
+                                if (!testUrl.isNullOrBlank()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(testUrl)))
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Web", maxLines = 1, softWrap = false)
+                                    }
                                 }
                             }
+                        } else {
+                            Text(
+                                text = "Payment received via Razorpay. ${PaymentSplitCalculator.formatPercent(split.commissionPercent)} (${PaymentSplitCalculator.formatAmount(split.adminCommission, split.currency)}) Platform Fee and ${PaymentSplitCalculator.formatPercent(split.providerPercent)} (${PaymentSplitCalculator.formatAmount(split.providerPayout, split.currency)}) to Garage Owner.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = EmeraldGo
+                            )
                         }
-                        val paymentId = uiState.activePaymentOrder?.paymentId ?: uiState.verifiedPayment?.id
+
+                        val paymentId = activeOrder?.paymentId ?: verifiedPay?.id
                         if (paymentId != null) {
                             TextButton(
                                 onClick = { onCheckPaymentStatus(paymentId) },

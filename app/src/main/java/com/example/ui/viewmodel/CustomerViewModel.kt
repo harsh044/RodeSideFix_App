@@ -3,6 +3,7 @@ package com.example.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.ApiResult
+import com.example.data.model.GaragePayoutRecord
 import com.example.data.model.NearbyProvider
 import com.example.data.model.NotificationResponse
 import com.example.data.model.PaymentOrderResponse
@@ -15,12 +16,18 @@ import com.example.data.model.ServiceRequestResponse
 import com.example.data.model.VehicleCreate
 import com.example.data.model.VehicleResponse
 import com.example.data.model.VehicleUpdate
+import com.example.data.model.WalletCalculator
 import com.example.data.repository.RoadSideRepository
+import com.example.util.PaymentSplitCalculator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 
 data class CustomerUiState(
     val isLoading: Boolean = false,
@@ -378,7 +385,10 @@ class CustomerViewModel(
         }
     }
 
-    fun createPaymentOrder(serviceRequestId: String) {
+    fun createPaymentOrder(
+        serviceRequestId: String,
+        onOrderReady: ((PaymentOrderResponse) -> Unit)? = null
+    ) {
         viewModelScope.launch {
             _uiState.update { it.copy(isActionLoading = true, errorMessage = null) }
             when (val res = repository.createPaymentOrder(serviceRequestId)) {
@@ -387,9 +397,12 @@ class CustomerViewModel(
                         it.copy(
                             isActionLoading = false,
                             activePaymentOrder = res.data,
-                            successMessage = "Razorpay order created (${res.data.razorpayOrderId})."
+                            successMessage = if (onOrderReady == null) {
+                                "Razorpay order created (${res.data.razorpayOrderId})."
+                            } else null
                         )
                     }
+                    onOrderReady?.invoke(res.data)
                 }
                 is ApiResult.Error -> {
                     _uiState.update { it.copy(isActionLoading = false, errorMessage = res.message) }
@@ -398,18 +411,29 @@ class CustomerViewModel(
         }
     }
 
+    fun reportPaymentError(message: String) {
+        _uiState.update { it.copy(errorMessage = message, successMessage = null) }
+    }
+
+    fun reportPaymentInfo(message: String) {
+        _uiState.update { it.copy(successMessage = message, errorMessage = null) }
+    }
+
     fun verifyPayment(orderId: String, paymentId: String, signature: String) {
         viewModelScope.launch {
             _uiState.update { it.copy(isActionLoading = true, errorMessage = null) }
             when (val res = repository.verifyPayment(orderId, paymentId, signature)) {
                 is ApiResult.Success -> {
+                    val splitMessage = autoSettlePaymentSplit(res.data)
                     _uiState.update {
                         it.copy(
                             isActionLoading = false,
                             verifiedPayment = res.data,
-                            successMessage = "Payment verified (${res.data.status})."
+                            successMessage = splitMessage
+                                ?: "Payment verified (${res.data.status}). 5% platform fee applied."
                         )
                     }
+                    loadRequests()
                 }
                 is ApiResult.Error -> {
                     _uiState.update { it.copy(isActionLoading = false, errorMessage = res.message) }
@@ -423,11 +447,12 @@ class CustomerViewModel(
             _uiState.update { it.copy(isActionLoading = true, errorMessage = null) }
             when (val res = repository.getPayment(paymentId)) {
                 is ApiResult.Success -> {
+                    val splitMessage = autoSettlePaymentSplit(res.data)
                     _uiState.update {
                         it.copy(
                             isActionLoading = false,
                             verifiedPayment = res.data,
-                            successMessage = "Payment status: ${res.data.status}"
+                            successMessage = splitMessage ?: "Payment status: ${res.data.status}"
                         )
                     }
                 }
@@ -436,6 +461,34 @@ class CustomerViewModel(
                 }
             }
         }
+    }
+
+    private suspend fun autoSettlePaymentSplit(payment: PaymentResponse): String? {
+        if (!PaymentSplitCalculator.isPaidStatus(payment.status)) return null
+        val state = _uiState.value
+        val matchedRequest = state.selectedRequest?.takeIf { it.id == payment.serviceRequestId }
+            ?: state.requests.firstOrNull { it.id == payment.serviceRequestId }
+        val split = PaymentSplitCalculator.fromPayment(payment)
+        val matchedProviderName = matchedRequest?.providerId?.let { pid ->
+            state.nearbyProviders.firstOrNull { it.id == pid }?.businessName
+        }
+        val ref = "AUTO-${UUID.randomUUID().toString().take(8).uppercase(Locale.US)}"
+        val record = GaragePayoutRecord(
+            paymentId = payment.id,
+            serviceRequestId = payment.serviceRequestId,
+            providerId = matchedRequest?.providerId,
+            providerName = matchedProviderName,
+            grossAmount = split.grossAmount.toPlainString(),
+            adminCutAmount = split.adminCommission.toPlainString(),
+            garagePayoutAmount = split.providerPayout.toPlainString(),
+            currency = split.currency,
+            referenceId = ref,
+            status = WalletCalculator.STATUS_AUTO_CREDITED,
+            paidAt = payment.paidAt?.takeIf { it.isNotBlank() }
+                ?: SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date())
+        )
+        repository.preferences.recordGaragePayoutIfMissing(record)
+        return "Payment verified! ${PaymentSplitCalculator.formatAmount(split.providerPayout, split.currency)} (95%) auto-credited to Service Provider Wallet & ${PaymentSplitCalculator.formatAmount(split.adminCommission, split.currency)} (5%) Platform Fee applied."
     }
 
     fun submitReview(serviceRequestId: String, rating: Int, comment: String?, onDone: () -> Unit = {}) {

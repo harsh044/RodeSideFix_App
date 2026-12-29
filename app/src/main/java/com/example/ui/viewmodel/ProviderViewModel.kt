@@ -2,7 +2,9 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.model.AdminPayoutAccount
 import com.example.data.model.ApiResult
+import com.example.data.model.GaragePayoutRecord
 import com.example.data.model.NotificationResponse
 import com.example.data.model.ProviderProfileCreate
 import com.example.data.model.ProviderProfileResponse
@@ -11,14 +13,23 @@ import com.example.data.model.ProviderRatingSummary
 import com.example.data.model.ProviderServiceCreate
 import com.example.data.model.ProviderServiceResponse
 import com.example.data.model.ProviderServiceUpdate
+import com.example.data.model.ProviderWithdrawalRecord
 import com.example.data.model.ReviewResponse
 import com.example.data.model.ServiceRequestResponse
+import com.example.data.model.WalletCalculator
 import com.example.data.repository.RoadSideRepository
+import com.example.util.PaymentSplitCalculator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 
 data class ProviderUiState(
     val isLoading: Boolean = false,
@@ -35,7 +46,11 @@ data class ProviderUiState(
     val reviews: List<ReviewResponse> = emptyList(),
     val notifications: List<NotificationResponse> = emptyList(),
     val unreadOnly: Boolean = false,
-    val unreadCount: Int = 0
+    val unreadCount: Int = 0,
+    val garagePayouts: List<GaragePayoutRecord> = emptyList(),
+    val providerPayoutAccounts: Map<String, AdminPayoutAccount> = emptyMap(),
+    val payoutAccount: AdminPayoutAccount? = null,
+    val providerWithdrawals: List<ProviderWithdrawalRecord> = emptyList()
 )
 
 class ProviderViewModel(
@@ -44,6 +59,34 @@ class ProviderViewModel(
 
     private val _uiState = MutableStateFlow(ProviderUiState())
     val uiState: StateFlow<ProviderUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            repository.preferences.garagePayoutsFlow.collect { payouts ->
+                _uiState.update { it.copy(garagePayouts = payouts) }
+            }
+        }
+        viewModelScope.launch {
+            repository.preferences.providerPayoutAccountsFlow.collect { accounts ->
+                _uiState.update { state ->
+                    val key = state.profile?.id ?: DEFAULT_PROVIDER_ACCOUNT_KEY
+                    state.copy(
+                        providerPayoutAccounts = accounts,
+                        payoutAccount = accounts[key] ?: accounts[DEFAULT_PROVIDER_ACCOUNT_KEY]
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            repository.preferences.providerWithdrawalsFlow.collect { list ->
+                _uiState.update { it.copy(providerWithdrawals = list) }
+            }
+        }
+    }
+
+    companion object {
+        private const val DEFAULT_PROVIDER_ACCOUNT_KEY = "default_provider"
+    }
 
     fun loadAll() {
         viewModelScope.launch {
@@ -70,8 +113,14 @@ class ProviderViewModel(
         viewModelScope.launch {
             when (val res = repository.getProviderProfile()) {
                 is ApiResult.Success -> {
-                    _uiState.update {
-                        it.copy(profile = res.data, profileNotCreated = false)
+                    _uiState.update { state ->
+                        val resolvedAccount = state.providerPayoutAccounts[res.data.id]
+                            ?: state.providerPayoutAccounts[DEFAULT_PROVIDER_ACCOUNT_KEY]
+                        state.copy(
+                            profile = res.data,
+                            profileNotCreated = false,
+                            payoutAccount = resolvedAccount
+                        )
                     }
                     loadOwnReviews(res.data.id)
                 }
@@ -415,6 +464,70 @@ class ProviderViewModel(
                 _uiState.update { it.copy(successMessage = "All notifications marked read.") }
                 loadNotifications(_uiState.value.unreadOnly)
             }
+        }
+    }
+
+    fun savePayoutAccount(account: AdminPayoutAccount, onDone: () -> Unit = {}) {
+        if (!account.isConfigured) {
+            _uiState.update { it.copy(errorMessage = "Please enter valid Bank Account or UPI details.") }
+            return
+        }
+        val key = _uiState.value.profile?.id ?: DEFAULT_PROVIDER_ACCOUNT_KEY
+        viewModelScope.launch {
+            repository.preferences.saveProviderPayoutAccount(key, account)
+            _uiState.update {
+                it.copy(
+                    payoutAccount = account,
+                    successMessage = "Payout account saved (${account.maskedDestination}).",
+                    errorMessage = null
+                )
+            }
+            onDone()
+        }
+    }
+
+    fun withdrawToProviderAccount(amountRaw: String, note: String? = null, onDone: () -> Unit = {}) {
+        val state = _uiState.value
+        val providerId = state.profile?.id ?: DEFAULT_PROVIDER_ACCOUNT_KEY
+        val summary = WalletCalculator.computeProviderWalletSummary(
+            providerId = state.profile?.id,
+            requests = state.requests,
+            allGaragePayouts = state.garagePayouts,
+            withdrawals = state.providerWithdrawals
+        )
+        val validationError = WalletCalculator.validateWithdrawal(
+            amountRaw = amountRaw,
+            availableBalance = summary.availableBalance,
+            account = state.payoutAccount
+        )
+        if (validationError != null) {
+            _uiState.update { it.copy(errorMessage = validationError) }
+            return
+        }
+        val account = state.payoutAccount ?: return
+        val amount = BigDecimal(amountRaw.trim().replace(",", "")).setScale(2, RoundingMode.HALF_UP)
+        val ref = "PWD-${UUID.randomUUID().toString().take(8).uppercase(Locale.US)}"
+        val record = ProviderWithdrawalRecord(
+            id = UUID.randomUUID().toString(),
+            providerId = providerId,
+            amount = amount.toPlainString(),
+            currency = summary.currency,
+            method = account.method.label,
+            destination = account.maskedDestination,
+            referenceId = ref,
+            note = note?.trim()?.ifBlank { null },
+            status = "withdrawn",
+            createdAt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date())
+        )
+        viewModelScope.launch {
+            repository.preferences.recordProviderWithdrawal(record)
+            _uiState.update {
+                it.copy(
+                    successMessage = "Withdrew ${PaymentSplitCalculator.formatAmount(amount, summary.currency)} to ${account.maskedDestination} ($ref).",
+                    errorMessage = null
+                )
+            }
+            onDone()
         }
     }
 

@@ -46,11 +46,15 @@ import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.CustomerViewModel
 import com.example.ui.viewmodel.ProviderViewModel
 import com.example.ui.viewmodel.SessionState
+import com.example.util.RazorpayCheckoutManager
+import com.razorpay.PaymentData
+import com.razorpay.PaymentResultWithDataListener
 
-class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity(), PaymentResultWithDataListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        RazorpayCheckoutManager.preload(applicationContext)
 
         val preferences = SessionPreferences(applicationContext)
         val apiClient = ApiClient(preferences)
@@ -139,6 +143,21 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onPaymentSuccess(razorpayPaymentId: String?, paymentData: PaymentData?) {
+        RazorpayCheckoutManager.onPaymentSuccess(razorpayPaymentId, paymentData)
+    }
+
+    override fun onPaymentError(code: Int, description: String?, paymentData: PaymentData?) {
+        RazorpayCheckoutManager.onPaymentError(code, description, paymentData)
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            RazorpayCheckoutManager.clearCallback()
+        }
+        super.onDestroy()
     }
 }
 

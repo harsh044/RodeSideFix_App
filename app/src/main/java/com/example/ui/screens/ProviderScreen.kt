@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Delete
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.outlined.Handyman
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.outlined.Verified
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Handyman
 import androidx.compose.material.icons.rounded.Notifications
@@ -89,7 +91,9 @@ import com.example.data.model.ProviderServiceResponse
 import com.example.data.model.ServiceRequestResponse
 import com.example.data.model.ServiceRequestStatus
 import com.example.data.model.UserResponse
+import com.example.data.model.WalletCalculator
 import com.example.ui.components.DestructiveOutlinedButton
+import com.example.ui.components.DetailInfoRow
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.GenericStatusPill
 import com.example.ui.components.InlineBanner
@@ -104,6 +108,7 @@ import com.example.ui.viewmodel.AuthUiState
 import com.example.ui.viewmodel.ProviderUiState
 import com.example.ui.viewmodel.ProviderViewModel
 import com.example.util.LocationHelper
+import com.example.util.PaymentSplitCalculator
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -175,7 +180,8 @@ fun ProviderShellScreen(
                             text = when (selectedTab) {
                                 0 -> "Provider Console"
                                 1 -> "Service Catalog"
-                                2 -> "Workshop Profile"
+                                2 -> "Garage Wallet"
+                                3 -> "Workshop Profile"
                                 else -> "Notifications"
                             },
                             style = MaterialTheme.typography.headlineMedium,
@@ -245,10 +251,22 @@ fun ProviderShellScreen(
                 )
                 NavigationBarItem(
                     selected = selectedTab == 2,
-                    onClick = { selectedTab = 2; viewModel.loadProfile() },
+                    onClick = { selectedTab = 2; viewModel.loadRequests() },
                     icon = {
                         Icon(
-                            if (selectedTab == 2) Icons.Rounded.Storefront else Icons.Outlined.Storefront,
+                            if (selectedTab == 2) Icons.Rounded.AccountBalanceWallet else Icons.Outlined.AccountBalanceWallet,
+                            contentDescription = "Wallet"
+                        )
+                    },
+                    label = { Text("Wallet", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("nav_provider_wallet")
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3; viewModel.loadProfile() },
+                    icon = {
+                        Icon(
+                            if (selectedTab == 3) Icons.Rounded.Storefront else Icons.Outlined.Storefront,
                             contentDescription = "Profile"
                         )
                     },
@@ -256,8 +274,8 @@ fun ProviderShellScreen(
                     modifier = Modifier.testTag("nav_provider_profile")
                 )
                 NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3; viewModel.loadNotifications() },
+                    selected = selectedTab == 4,
+                    onClick = { selectedTab = 4; viewModel.loadNotifications() },
                     icon = {
                         BadgedBox(
                             badge = {
@@ -267,7 +285,7 @@ fun ProviderShellScreen(
                             }
                         ) {
                             Icon(
-                                if (selectedTab == 3) Icons.Rounded.Notifications else Icons.Outlined.Notifications,
+                                if (selectedTab == 4) Icons.Rounded.Notifications else Icons.Outlined.Notifications,
                                 contentDescription = "Alerts"
                             )
                         }
@@ -296,7 +314,8 @@ fun ProviderShellScreen(
                     onToggleAvailability = viewModel::toggleAvailability,
                     onPushGps = ::triggerLocationPush,
                     onManualGps = { showManualGpsDialog = true },
-                    onSetupProfile = { selectedTab = 2 },
+                    onSetupProfile = { selectedTab = 3 },
+                    onOpenWallet = { selectedTab = 2; viewModel.loadRequests() },
                     onAccept = viewModel::acceptJob,
                     onReject = viewModel::rejectJob,
                     onOnTheWay = viewModel::markOnTheWay,
@@ -322,14 +341,20 @@ fun ProviderShellScreen(
                     onDelete = { s -> viewModel.deleteService(s.id) },
                     onRefresh = viewModel::loadServices
                 )
-                2 -> ProviderProfileTab(
+                2 -> ProviderWalletTab(
+                    uiState = uiState,
+                    onSaveAccount = viewModel::savePayoutAccount,
+                    onWithdraw = viewModel::withdrawToProviderAccount,
+                    onRefresh = viewModel::loadRequests
+                )
+                3 -> ProviderProfileTab(
                     uiState = uiState,
                     userPhone = user.phone,
                     onSaveProfile = { name, desc, phone, addr, city, state, pin, lat, lng, radius ->
                         viewModel.saveProfile(name, desc, phone, addr, city, state, pin, lat, lng, radius)
                     }
                 )
-                3 -> NotificationsTabContent(
+                4 -> NotificationsTabContent(
                     notifications = uiState.notifications,
                     unreadOnly = uiState.unreadOnly,
                     unreadCount = uiState.unreadCount,
@@ -363,6 +388,8 @@ fun ProviderShellScreen(
     jobToComplete?.let { req ->
         var finalPrice by remember { mutableStateOf((req.estimatedPrice ?: 0.0).toString()) }
         var note by remember { mutableStateOf("") }
+        val previewPrice = finalPrice.toDoubleOrNull()?.takeIf { it >= 0.0 }
+        val previewSplit = previewPrice?.let { PaymentSplitCalculator.calculateSplit(it) }
         AlertDialog(
             onDismissRequest = { jobToComplete = null },
             title = { Text("Complete Repair Job") },
@@ -371,11 +398,46 @@ fun ProviderShellScreen(
                     OutlinedTextField(
                         value = finalPrice,
                         onValueChange = { finalPrice = it },
-                        label = { Text("Final Price") },
+                        label = { Text("Final Price (₹)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("complete_price_input")
                     )
+                    if (previewSplit != null && previewSplit.grossAmount.signum() > 0) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                DetailInfoRow(
+                                    "Platform Fee (${PaymentSplitCalculator.formatPercent(previewSplit.commissionPercent)})",
+                                    "-${PaymentSplitCalculator.formatAmount(previewSplit.adminCommission, previewSplit.currency)}",
+                                    mono = true
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        "Your Payout (${PaymentSplitCalculator.formatPercent(previewSplit.providerPercent)})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = EmeraldGo
+                                    )
+                                    Text(
+                                        PaymentSplitCalculator.formatAmount(previewSplit.providerPayout, previewSplit.currency),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = EmeraldGo
+                                    )
+                                }
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = note,
                         onValueChange = { note = it },
@@ -467,6 +529,7 @@ private fun ProviderJobsTab(
     onPushGps: () -> Unit,
     onManualGps: () -> Unit,
     onSetupProfile: () -> Unit,
+    onOpenWallet: () -> Unit,
     onAccept: (String) -> Unit,
     onReject: (String) -> Unit,
     onOnTheWay: (String) -> Unit,
@@ -591,6 +654,75 @@ private fun ProviderJobsTab(
                     accent = EmeraldGo,
                     modifier = Modifier.weight(1f)
                 )
+            }
+        }
+
+        // Wallet & Auto-Split Quick Card
+        item {
+            val walletSummary = remember(
+                uiState.profile?.id,
+                uiState.requests,
+                uiState.garagePayouts,
+                uiState.providerWithdrawals
+            ) {
+                WalletCalculator.computeProviderWalletSummary(
+                    providerId = uiState.profile?.id,
+                    requests = uiState.requests,
+                    allGaragePayouts = uiState.garagePayouts,
+                    withdrawals = uiState.providerWithdrawals
+                )
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                onClick = onOpenWallet,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Garage Wallet (95% Auto-Credit)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        TextButton(onClick = onOpenWallet) { Text("Open Wallet") }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Available", style = MaterialTheme.typography.labelSmall, color = EmeraldGo)
+                            Text(
+                                PaymentSplitCalculator.formatAmount(walletSummary.availableBalance, walletSummary.currency),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = EmeraldGo
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Platform Fee (5%)", style = MaterialTheme.typography.labelSmall, color = AmberPending)
+                            Text(
+                                PaymentSplitCalculator.formatAmount(walletSummary.totalAdminCut, walletSummary.currency),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = AmberPending
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Awaiting Pay", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                PaymentSplitCalculator.formatAmount(walletSummary.pendingCustomerPayment, walletSummary.currency),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -719,11 +851,45 @@ private fun ProviderJobCard(
                 }
                 else -> {
                     if (request.finalPrice != null) {
-                        Text(
-                            "Final Price: ${LocationHelper.formatCurrency(request.finalPrice)}",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = EmeraldGo
-                        )
+                        val split = PaymentSplitCalculator.calculateSplit(request.finalPrice)
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                DetailInfoRow(
+                                    "Final Price",
+                                    PaymentSplitCalculator.formatAmount(split.grossAmount, split.currency),
+                                    mono = true
+                                )
+                                DetailInfoRow(
+                                    "Platform Fee (${PaymentSplitCalculator.formatPercent(split.commissionPercent)})",
+                                    "-${PaymentSplitCalculator.formatAmount(split.adminCommission, split.currency)}",
+                                    mono = true
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        "Your Payout (${PaymentSplitCalculator.formatPercent(split.providerPercent)})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = EmeraldGo
+                                    )
+                                    Text(
+                                        PaymentSplitCalculator.formatAmount(split.providerPayout, split.currency),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = EmeraldGo
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

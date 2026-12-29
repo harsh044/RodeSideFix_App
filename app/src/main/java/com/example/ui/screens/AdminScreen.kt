@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Groups
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Payments
@@ -76,6 +78,7 @@ import com.example.data.model.AdminDashboardResponse
 import com.example.data.model.ServiceRequestStatus
 import com.example.data.model.UserResponse
 import com.example.data.model.UserRole
+import com.example.data.model.WalletCalculator
 import com.example.ui.components.DetailInfoRow
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.GenericStatusPill
@@ -90,7 +93,9 @@ import com.example.ui.theme.EmeraldGo
 import com.example.ui.theme.SkyInfo
 import com.example.ui.viewmodel.AdminUiState
 import com.example.ui.viewmodel.AdminViewModel
+import com.example.util.AdminPaymentSummary
 import com.example.util.LocationHelper
+import com.example.util.PaymentSplitCalculator
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -116,8 +121,9 @@ fun AdminShellScreen(
                         Text(
                             text = when (selectedTab) {
                                 0 -> "Admin Overview"
-                                1 -> "Directory"
-                                2 -> "All Requests"
+                                1 -> "Admin Wallet"
+                                2 -> "Directory"
+                                3 -> "All Requests"
                                 else -> "Payments Ledger"
                             },
                             style = MaterialTheme.typography.headlineMedium,
@@ -148,26 +154,33 @@ fun AdminShellScreen(
             NavigationBar(windowInsets = WindowInsets.navigationBars) {
                 NavigationBarItem(
                     selected = selectedTab == 0,
-                    onClick = { selectedTab = 0; viewModel.loadDashboard() },
+                    onClick = { selectedTab = 0; viewModel.loadDashboard(); viewModel.loadPayments() },
                     icon = { Icon(if (selectedTab == 0) Icons.Rounded.Dashboard else Icons.Outlined.Dashboard, contentDescription = "Overview") },
                     label = { Text("Overview", maxLines = 1, softWrap = false) }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
-                    onClick = { selectedTab = 1; viewModel.loadUsers(); viewModel.loadProviders() },
-                    icon = { Icon(if (selectedTab == 1) Icons.Rounded.Groups else Icons.Outlined.Groups, contentDescription = "Directory") },
-                    label = { Text("Directory", maxLines = 1, softWrap = false) }
+                    onClick = { selectedTab = 1; viewModel.loadPayments(); viewModel.loadServiceRequests(); viewModel.loadProviders() },
+                    icon = { Icon(if (selectedTab == 1) Icons.Rounded.AccountBalanceWallet else Icons.Outlined.AccountBalanceWallet, contentDescription = "Wallet") },
+                    label = { Text("Wallet", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("nav_admin_wallet")
                 )
                 NavigationBarItem(
                     selected = selectedTab == 2,
-                    onClick = { selectedTab = 2; viewModel.loadServiceRequests() },
-                    icon = { Icon(if (selectedTab == 2) Icons.Rounded.ReceiptLong else Icons.Outlined.ReceiptLong, contentDescription = "Requests") },
-                    label = { Text("Requests", maxLines = 1, softWrap = false) }
+                    onClick = { selectedTab = 2; viewModel.loadUsers(); viewModel.loadProviders() },
+                    icon = { Icon(if (selectedTab == 2) Icons.Rounded.Groups else Icons.Outlined.Groups, contentDescription = "Directory") },
+                    label = { Text("Directory", maxLines = 1, softWrap = false) }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 3,
-                    onClick = { selectedTab = 3; viewModel.loadPayments() },
-                    icon = { Icon(if (selectedTab == 3) Icons.Rounded.Payments else Icons.Outlined.Payments, contentDescription = "Payments") },
+                    onClick = { selectedTab = 3; viewModel.loadServiceRequests() },
+                    icon = { Icon(if (selectedTab == 3) Icons.Rounded.ReceiptLong else Icons.Outlined.ReceiptLong, contentDescription = "Requests") },
+                    label = { Text("Requests", maxLines = 1, softWrap = false) }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 4,
+                    onClick = { selectedTab = 4; viewModel.loadPayments() },
+                    icon = { Icon(if (selectedTab == 4) Icons.Rounded.Payments else Icons.Outlined.Payments, contentDescription = "Payments") },
                     label = { Text("Payments", maxLines = 1, softWrap = false) }
                 )
             }
@@ -182,8 +195,33 @@ fun AdminShellScreen(
             }
 
             when (selectedTab) {
-                0 -> AdminOverviewTab(uiState.dashboard, onRefresh = viewModel::loadDashboard)
-                1 -> AdminDirectoryTab(
+                0 -> AdminOverviewTab(
+                    dashboard = uiState.dashboard,
+                    uiState = uiState,
+                    onOpenWallet = {
+                        selectedTab = 1
+                        viewModel.loadPayments()
+                        viewModel.loadServiceRequests()
+                        viewModel.loadProviders()
+                    },
+                    onRefresh = {
+                        viewModel.loadDashboard()
+                        viewModel.loadPayments()
+                    }
+                )
+                1 -> AdminWalletTab(
+                    uiState = uiState,
+                    onSaveAccount = viewModel::savePayoutAccount,
+                    onWithdraw = viewModel::withdrawToAdminAccount,
+                    onMarkGaragePaid = viewModel::markGaragePayoutPaid,
+                    onPayAllPendingGarages = viewModel::payAllPendingGarages,
+                    onRefresh = {
+                        viewModel.loadPayments()
+                        viewModel.loadServiceRequests()
+                        viewModel.loadProviders()
+                    }
+                )
+                2 -> AdminDirectoryTab(
                     uiState = uiState,
                     onSearchUsers = { viewModel.loadUsers(search = it) },
                     onFilterRole = { viewModel.loadUsers(role = it) },
@@ -191,13 +229,13 @@ fun AdminShellScreen(
                     onSearchProviders = { viewModel.loadProviders(search = it) },
                     onInspectProviderReviews = viewModel::inspectProviderReviews
                 )
-                2 -> AdminRequestsTab(
+                3 -> AdminRequestsTab(
                     uiState = uiState,
                     onFilterStatus = { viewModel.loadServiceRequests(status = it) },
                     onInspectRequest = viewModel::inspectServiceRequest,
                     onRefresh = { viewModel.loadServiceRequests() }
                 )
-                3 -> AdminPaymentsTab(
+                4 -> AdminPaymentsTab(
                     uiState = uiState,
                     onFilterStatus = { viewModel.loadPayments(status = it) },
                     onRefresh = { viewModel.loadPayments() }
@@ -286,7 +324,21 @@ fun AdminShellScreen(
 }
 
 @Composable
-private fun AdminOverviewTab(dashboard: AdminDashboardResponse?, onRefresh: () -> Unit) {
+private fun AdminOverviewTab(
+    dashboard: AdminDashboardResponse?,
+    uiState: AdminUiState,
+    onOpenWallet: () -> Unit,
+    onRefresh: () -> Unit
+) {
+    val paymentSummary = remember(uiState.payments) { PaymentSplitCalculator.summarizePayments(uiState.payments) }
+    val walletSummary = remember(uiState.payments, uiState.withdrawals, uiState.garagePayouts) {
+        WalletCalculator.computeWalletSummary(
+            payments = uiState.payments,
+            withdrawals = uiState.withdrawals,
+            garagePayouts = uiState.garagePayouts
+        )
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -294,6 +346,44 @@ private fun AdminOverviewTab(dashboard: AdminDashboardResponse?, onRefresh: () -
     ) {
         item {
             SectionHeader("Platform Health", actionLabel = "Refresh", onAction = onRefresh)
+        }
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.secondary,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenWallet)
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "Admin Wallet Balance (5%)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.72f)
+                        )
+                        Text(
+                            PaymentSplitCalculator.formatAmount(walletSummary.availableBalance, walletSummary.currency),
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = androidx.compose.ui.graphics.Color.White
+                        )
+                        Text(
+                            "Garage 95% pending: ${PaymentSplitCalculator.formatAmount(walletSummary.pendingGaragePayout, walletSummary.currency)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldGo
+                        )
+                    }
+                    TextButton(onClick = onOpenWallet) {
+                        Text("Open Wallet")
+                    }
+                }
+            }
+        }
+        item {
+            AdminCommissionSummaryCard(paymentSummary)
         }
         if (dashboard == null) {
             item {
@@ -331,6 +421,60 @@ private fun AdminOverviewTab(dashboard: AdminDashboardResponse?, onRefresh: () -
                     KpiCard("Reviews", "${dashboard.totalReviews}", Icons.Outlined.StarOutline, AmberPending, Modifier.weight(1f))
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AdminCommissionSummaryCard(summary: AdminPaymentSummary) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Commission & Payouts (5% Split)", style = MaterialTheme.typography.titleMedium)
+                GenericStatusPill("5% Admin", isPositive = true)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Gross Paid", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        PaymentSplitCalculator.formatAmount(summary.totalGrossCollected, summary.currency),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Platform Fee (5%)", style = MaterialTheme.typography.labelSmall, color = EmeraldGo)
+                    Text(
+                        PaymentSplitCalculator.formatAmount(summary.totalAdminCommission, summary.currency),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = EmeraldGo
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Garage (95%)", style = MaterialTheme.typography.labelSmall, color = SkyInfo)
+                    Text(
+                        PaymentSplitCalculator.formatAmount(summary.totalProviderPayout, summary.currency),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = SkyInfo
+                    )
+                }
+            }
+            Text(
+                "Based on ${summary.paidCount} paid · ${summary.pendingCount} pending · ${summary.failedCount} failed transactions loaded.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -541,12 +685,17 @@ private fun AdminPaymentsTab(
     onFilterStatus: (String?) -> Unit,
     onRefresh: () -> Unit
 ) {
+    val summary = remember(uiState.payments) { PaymentSplitCalculator.summarizePayments(uiState.payments) }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item { SectionHeader("Payments (${uiState.payments.size})", actionLabel = "Refresh", onAction = onRefresh) }
+        item {
+            AdminCommissionSummaryCard(summary)
+        }
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(listOf(null to "All", "paid" to "Paid", "created" to "Created", "failed" to "Failed")) { (valKey, label) ->
@@ -555,6 +704,8 @@ private fun AdminPaymentsTab(
             }
         }
         items(uiState.payments, key = { it.id }) { pay ->
+            val split = PaymentSplitCalculator.fromAdminPayment(pay)
+            val isPaid = PaymentSplitCalculator.isPaidStatus(pay.status)
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(14.dp),
@@ -563,15 +714,49 @@ private fun AdminPaymentsTab(
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("${pay.currency} ${pay.amount}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            PaymentSplitCalculator.formatAmount(split.grossAmount, split.currency),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
                         GenericStatusPill(
                             pay.status,
-                            isPositive = pay.status.equals("paid", true) || pay.status.equals("success", true),
-                            isWarning = pay.status.equals("created", true) || pay.status.equals("pending", true)
+                            isPositive = isPaid,
+                            isWarning = PaymentSplitCalculator.isPendingStatus(pay.status)
                         )
                     }
+                    DetailInfoRow(
+                        "Platform Fee (${PaymentSplitCalculator.formatPercent(split.commissionPercent)})",
+                        PaymentSplitCalculator.formatAmount(split.adminCommission, split.currency),
+                        mono = true
+                    )
+                    DetailInfoRow(
+                        "Garage Payout (${PaymentSplitCalculator.formatPercent(split.providerPercent)})",
+                        PaymentSplitCalculator.formatAmount(split.providerPayout, split.currency),
+                        mono = true
+                    )
+                    if (isPaid) {
+                        val payoutRec = uiState.garagePayouts.firstOrNull { it.paymentId == pay.id }
+                        val garagePillLabel = when {
+                            payoutRec == null -> "95% Pending Garage"
+                            WalletCalculator.isAutoCreditedStatus(payoutRec.status) -> "95% Auto-Credited"
+                            else -> "95% Paid to Garage"
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            GenericStatusPill("5% in Admin Wallet", isPositive = true)
+                            GenericStatusPill(
+                                garagePillLabel,
+                                isPositive = payoutRec != null,
+                                isWarning = payoutRec == null
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
                     DetailInfoRow("Order ID", pay.razorpayOrderId ?: "—", mono = true)
                     DetailInfoRow("Payment ID", pay.razorpayPaymentId ?: "—", mono = true)
+                    if (!pay.paidAt.isNullOrBlank()) {
+                        DetailInfoRow("Paid At", LocationHelper.formatTimestamp(pay.paidAt), mono = true)
+                    }
                     DetailInfoRow("Created", LocationHelper.formatTimestamp(pay.createdAt), mono = true)
                 }
             }

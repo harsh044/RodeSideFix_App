@@ -312,7 +312,10 @@ data class PaymentOrderResponse(
     @Json(name = "razorpay_key_id") val razorpayKeyId: String,
     val amount: String,
     val currency: String,
-    val status: String
+    val status: String,
+    @Json(name = "commission_percent") val commissionPercent: Double? = null,
+    @Json(name = "admin_commission_amount") val adminCommissionAmount: String? = null,
+    @Json(name = "provider_payout_amount") val providerPayoutAmount: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -332,7 +335,10 @@ data class PaymentResponse(
     val status: String,
     @Json(name = "razorpay_order_id") val razorpayOrderId: String? = null,
     @Json(name = "razorpay_payment_id") val razorpayPaymentId: String? = null,
-    @Json(name = "paid_at") val paidAt: String? = null
+    @Json(name = "paid_at") val paidAt: String? = null,
+    @Json(name = "commission_percent") val commissionPercent: Double? = null,
+    @Json(name = "admin_commission_amount") val adminCommissionAmount: String? = null,
+    @Json(name = "provider_payout_amount") val providerPayoutAmount: String? = null
 )
 
 // --- Reviews DTOs ---
@@ -434,7 +440,10 @@ data class AdminPaymentResponse(
     @Json(name = "razorpay_order_id") val razorpayOrderId: String? = null,
     @Json(name = "razorpay_payment_id") val razorpayPaymentId: String? = null,
     @Json(name = "paid_at") val paidAt: String? = null,
-    @Json(name = "created_at") val createdAt: String
+    @Json(name = "created_at") val createdAt: String,
+    @Json(name = "commission_percent") val commissionPercent: Double? = null,
+    @Json(name = "admin_commission_amount") val adminCommissionAmount: String? = null,
+    @Json(name = "provider_payout_amount") val providerPayoutAmount: String? = null
 )
 
 // --- Parsed UI Helper Models for Flexible Untyped OpenAPI Responses ---
